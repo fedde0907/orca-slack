@@ -2,7 +2,7 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parse } from 'dotenv'
 import { dashboardUrl, defaultDbPath, defaultOrcaCli, loadOrcaFrom, loadWhitelist, parseDashboardPort, whitelistSize } from './config.js'
@@ -17,9 +17,10 @@ import {
 import { loadDashboardKey } from './private-files.js'
 import { parseBotNames, toolsAddCommand } from './service-common.js'
 import { buildUnit, installUnit, uninstallUnit, unitStatus, UNIT_NAME, type SystemdDeps } from './service-systemd.js'
+import { envFilePath } from './env.js'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
-const envFile = resolve(process.env.CONNECTOR_ENV_FILE || join(root, '.env'))
+const envFile = envFilePath()
 const domain = `gui/${process.getuid?.() ?? 0}`
 const target = `${domain}/${SERVICE_LABEL}`
 

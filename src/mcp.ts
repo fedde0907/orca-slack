@@ -23,12 +23,12 @@ import {
   slackScheduledList
 } from './tools-write.js'
 import { slackLeaveThread, slackReply, type ToolDeps } from './tools.js'
-import { redactingLogger } from './log.js'
+import { redactingLogger, secretsFrom } from './log.js'
 import { errorText } from './mcp-errors.js'
 
 const envFile = loadDotEnv()
 const config = loadMcpConfig(process.env, envFile)
-const secrets = [config.slackBotToken, config.slackUserToken].filter((s): s is string => Boolean(s))
+const secrets = secretsFrom(process.env)
 const logger = redactingLogger(secrets)
 const ctx = new SlackContext({
   call: slackCallFrom(config.slackBotToken, logger),

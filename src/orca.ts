@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -151,13 +152,13 @@ export function parseBotChats(stdout: string, stderr = '', exitCode = 0): BotCha
 }
 
 /** The chat `--chat new` made: its title is built from the subject (maybe prefixed and cut short). */
-export function pickNewChat(chats: BotChat[], threadKey: string, sentAt: number): string | null {
+export function pickNewChat(chats: BotChat[], subject: string, sentAt: number): string | null {
   const match = chats
     .filter(
       (chat) =>
         !chat.home &&
         !chat.closed &&
-        chat.title?.includes(threadKey) &&
+        chat.title?.includes(subject) &&
         chat.lastActivityAt >= sentAt - 60_000
     )
     .sort((a, b) => b.lastActivityAt - a.lastActivityAt)[0]
@@ -165,12 +166,17 @@ export function pickNewChat(chats: BotChat[], threadKey: string, sentAt: number)
 }
 
 export type SendToBot = {
-  subject: string
   body: string
   /** null starts a new chat with `--chat new`. */
   chatId: string | null
-  /** Unique text the subject starts with, to find the new chat in `orca bot chats`. */
-  threadKey: string
+}
+
+/**
+ * Other accounts on this computer can read a command line, and Orca's CLI takes the subject only there. So it
+ * holds nothing from Slack; the random part finds the new chat in `orca bot chats`.
+ */
+function newSubject(): string {
+  return `Slack message ${randomBytes(6).toString('hex')}`
 }
 
 export class OrcaClient {
@@ -186,6 +192,7 @@ export class OrcaClient {
   async sendToBot(request: SendToBot): Promise<SendReceipt> {
     const dir = await mkdtemp(join(tmpdir(), 'orca-slack-body-'))
     const bodyFile = join(dir, 'body.md')
+    const subject = newSubject()
     try {
       await writeFile(bodyFile, request.body, { encoding: 'utf8', mode: 0o600 })
       const sentAt = this.now()
@@ -199,7 +206,7 @@ export class OrcaClient {
         '--type',
         'question',
         '--subject',
-        request.subject,
+        subject,
         '--body-file',
         bodyFile,
         '--json',
@@ -215,7 +222,7 @@ export class OrcaClient {
       if (receipt.chatId) {
         return receipt
       }
-      return { ...receipt, chatId: await this.findNewChat(request.threadKey, sentAt) }
+      return { ...receipt, chatId: await this.findNewChat(subject, sentAt) }
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
@@ -226,9 +233,9 @@ export class OrcaClient {
     return parseBotChats(out.stdout, out.stderr, out.code)
   }
 
-  private async findNewChat(threadKey: string, sentAt: number): Promise<string | null> {
+  private async findNewChat(subject: string, sentAt: number): Promise<string | null> {
     try {
-      return pickNewChat(await this.listChats(), threadKey, sentAt)
+      return pickNewChat(await this.listChats(), subject, sentAt)
     } catch {
       return null
     }

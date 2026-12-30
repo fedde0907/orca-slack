@@ -9,7 +9,7 @@ export type FileLimits = {
   downloadRoots: string[]
   /** Folders slack_attach and slack_reply may read from. */
   attachRoots: string[]
-  /** Files that are never uploaded, whatever the roots say (the connector .env and database). */
+  /** Files that are never uploaded or replaced, whatever the roots say and whatever name they go by (.env, database, dashboard key). */
   protectedFiles: string[]
   maxDownloadBytes: number
   maxAttachBytes: number

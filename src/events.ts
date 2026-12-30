@@ -20,10 +20,13 @@ export const EVENT_LOG_SIZE = 50
 export class EventLog {
   private readonly entries: EventEntry[] = []
 
-  constructor(private readonly size = EVENT_LOG_SIZE) {}
+  constructor(
+    private readonly size = EVENT_LOG_SIZE,
+    private readonly redact: (text: string) => string = (text) => text
+  ) {}
 
   record(entry: Omit<EventEntry, 'at'>, now = Date.now()): void {
-    this.entries.push({ ...entry, at: now })
+    this.entries.push({ ...entry, reason: entry.reason && this.redact(entry.reason), at: now })
     if (this.entries.length > this.size) {
       this.entries.splice(0, this.entries.length - this.size)
     }

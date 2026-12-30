@@ -3,12 +3,12 @@ import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { isAllowedSender } from '../src/allow.js'
-import { buildBody, buildSubject } from '../src/body.js'
-import { expandPath, loadDecisionConfig, loadFileLimits, loadWhitelist } from '../src/config.js'
+import { buildBody } from '../src/body.js'
+import { expandPath, loadConfig, loadDecisionConfig, loadFileLimits, loadMcpConfig, loadWhitelist } from '../src/config.js'
 import { DASHBOARD_KO } from '../src/dashboard-ko.js'
 import { dashboardPage } from '../src/dashboard-page.js'
 import { downloadSlackFiles, safeFileName } from '../src/files.js'
-import { redactingLogger } from '../src/log.js'
+import { redactingLogger, redactSecrets } from '../src/log.js'
 import { orcaCliEnv } from '../src/orca.js'
 import { loadDashboardKey } from '../src/private-files.js'
 import type { Fetch } from '../src/slack-context.js'
@@ -97,7 +97,6 @@ describe('who and what gets in', () => {
     expect(lines.at(-1)).toBe('--- end of slack message MARK ---')
     expect(lines.slice(lines.indexOf('--- slack message MARK ---') + 1, -1).join('\n')).toBe(input.text)
     expect(buildBody(input)).not.toBe(buildBody(input))
-    expect(buildSubject('C1', '1.0', '--to\nbot:x')).toBe('Slack C1:1.0 --to bot:x')
     expect(buildBody(input, 'ko')).toContain('slack_reply(channel="C1", thread_ts="1.0"')
   })
 })
@@ -123,6 +122,29 @@ describe('secrets', () => {
     logger.warn(`wss://example.com/?t=decider-secret`)
     expect(lines).toHaveLength(2)
     expect(lines.join()).not.toMatch(/not-a-real|xapp-1|decider-secret/)
+  })
+
+  it('stay hidden when cut short at either end, escaped or quoted', () => {
+    const secret = 'k3y-"quoted"\nand\\more-0123456789'
+    const json = JSON.stringify({ secret })
+    for (const text of [secret, secret.slice(0, 20), secret.slice(-20), secret.slice(5, 25), json, json.slice(0, 30), encodeURIComponent(secret)]) {
+      const out = redactSecrets(`bad value ${text} given`, [secret])
+      expect(out).toMatch(/^bad value .*\[redacted\].* given$/)
+      expect(out).not.toMatch(/k3y|quoted|more|0123/)
+    }
+    expect(redactSecrets('nothing to hide', [secret, null, ''])).toBe('nothing to hide')
+  })
+
+  it('are refused, unquoted, when they hold what a header cannot', () => {
+    const good = { SLACK_BOT_TOKEN: 'a', SLACK_APP_TOKEN: 'b', ORCA_BOT_NAME: 'demo-bot' }
+    for (const value of ['hidden\nhidden', 'hidden\rhidden', 'hidden\u0000', 'hidden\u200bhidden', 'hiddén']) {
+      for (const key of ['SLACK_BOT_TOKEN', 'SLACK_APP_TOKEN', 'GEMINI_API_KEY']) {
+        expect(() => loadConfig({ ...good, [key]: value })).toThrow(new RegExp(`^${key} holds(?!.*hidd)`))
+      }
+      expect(() => loadConfig({ ...good, DECISION_API_URL: 'https://decider.example', DECISION_API_TOKEN: value })).toThrow(/^DECISION_API_TOKEN holds(?!.*hidd)/)
+      expect(() => loadMcpConfig({ ...good, SLACK_USER_TOKEN: value })).toThrow(/^SLACK_USER_TOKEN holds(?!.*hidd)/)
+    }
+    expect(loadConfig({ ...good, GEMINI_API_KEY: ' key-1\n' }).decision).toMatchObject({ apiKey: 'key-1' })
   })
 
   it('are not handed to the orca CLI, nor is the caller identity', () => {

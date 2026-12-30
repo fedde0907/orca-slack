@@ -137,7 +137,7 @@ describe('dashboard whitelist at runtime', () => {
       slack,
       orca: {
         sendToBot: async (request) => {
-          sent.push(request.subject)
+          sent.push(request.body)
           return { messageId: 'm', chatId: 'chat-x' }
         }
       },

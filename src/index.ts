@@ -1,12 +1,12 @@
 #!/usr/bin/env node
-import { App } from '@slack/bolt'
+import { App, SocketModeReceiver } from '@slack/bolt'
 import { combinedWhitelist } from './allow.js'
 import { dashboardUrl, loadConfig, whitelistProblem, whitelistSize } from './config.js'
 import { startDashboard } from './dashboard.js'
 import { EventLog } from './events.js'
 import { ReplyGate } from './gate.js'
 import { loadDotEnv } from './env.js'
-import { redactingLogger, redactSecrets } from './log.js'
+import { redactingLogger, redactSecrets, secretsFrom } from './log.js'
 import { loadDashboardKey } from './private-files.js'
 import { downloadSlackFiles } from './files.js'
 import { handleSlackEvent, type SlackMessageEvent, type Source } from './handler.js'
@@ -15,28 +15,39 @@ import { slackApiFrom } from './slack-api.js'
 import { ThinkingTimeouts } from './status.js'
 import { Store } from './store.js'
 
+let secrets: string[] = []
+
 async function main(): Promise<void> {
   loadDotEnv()
+  secrets = secretsFrom(process.env)
   const config = loadConfig()
-  const secrets = [
-    config.slackBotToken,
-    config.slackAppToken,
-    ...(config.decision?.kind === 'gemini' ? [config.decision.apiKey] : [config.decision?.token])
-  ]
   const store = new Store(config.dbPath)
   const whitelistError = whitelistProblem(config.allowed, store.listWhitelist().length, config.dashboardPort)
   if (whitelistError) {
     throw new Error(whitelistError)
   }
-  const events = new EventLog()
+  const events = new EventLog(undefined, (text) => redactSecrets(text, secrets))
   const gate = new ReplyGate(config.decision, store)
+  const logger = redactingLogger(secrets)
+  // Otherwise a network error carries the whole request, token included.
+  const clientOptions = { attachOriginalToWebAPIRequestError: false }
   const app = new App({
     token: config.slackBotToken,
-    appToken: config.slackAppToken,
-    socketMode: true,
-    logger: redactingLogger(secrets),
-    // Otherwise a network error carries the whole request, token included.
-    clientOptions: { attachOriginalToWebAPIRequestError: false }
+    logger,
+    clientOptions,
+    receiver: new SocketModeReceiver({
+      appToken: config.slackAppToken,
+      logger,
+      installerOptions: { clientOptions: { ...clientOptions } },
+      // Bolt acks first and drops the event when the connection is closing. It is here, so pass it on; if Slack sends it again, the store knows it.
+      processEventErrorHandler: async ({ error, event: { body } }) => {
+        log('could not confirm an event to Slack', error)
+        if (body.event?.type === 'app_mention' || body.event?.type === 'message') {
+          dispatch(body.event, body.event.type)
+        }
+        return false
+      }
+    })
   })
   const slack = slackApiFrom(app.client)
   const orca = new OrcaClient(config.orcaCli, config.orcaBotName, undefined, undefined, config.orcaFrom)
@@ -146,7 +157,7 @@ async function main(): Promise<void> {
 
 /** Only the message: an error object printed whole could show the request it came from. */
 function die(error: unknown): never {
-  console.error(redactSecrets(`[orca-slack] stopped: ${error instanceof Error ? error.message : String(error)}`, []))
+  console.error(redactSecrets(`[orca-slack] stopped: ${error instanceof Error ? error.message : String(error)}`, secrets))
   process.exit(1)
 }
 

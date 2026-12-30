@@ -1,5 +1,5 @@
 import { mentionsUser, senderVerdict, type SelfIdentity, type Whitelist } from './allow.js'
-import { buildBody, buildSubject, threadKey } from './body.js'
+import { buildBody } from './body.js'
 import { askDecision, recentThreadMessages, type DecisionConfig, type FetchLike } from './decision.js'
 import type { EventLog, EventResult } from './events.js'
 import { outcomeOf, type ReplyGate } from './gate.js'
@@ -268,22 +268,17 @@ export async function handleSlackEvent(
         attachmentPaths: files.paths,
         failedAttachments: files.failed
       }, deps.language)
-      const request = {
-        subject: buildSubject(event.channel, threadTs, text),
-        body,
-        threadKey: threadKey(event.channel, threadTs)
-      }
       const known = deps.store.getChatId(event.channel, threadTs)
       let receipt: SendReceipt
       try {
-        receipt = await deps.orca.sendToBot({ ...request, chatId: known })
+        receipt = await deps.orca.sendToBot({ body, chatId: known })
       } catch (error) {
         // A chat Orca closed takes no mail; the thread continues in a new one.
         if (!known || !(error instanceof OrcaCliError)) {
           throw error
         }
         deps.log?.(`chat ${known} refused the message, starting a new chat`, error)
-        receipt = await deps.orca.sendToBot({ ...request, chatId: null })
+        receipt = await deps.orca.sendToBot({ body, chatId: null })
       }
       if (!receipt.chatId) {
         deps.log?.(`sent ${receipt.messageId} but could not tell which chat it opened`)
