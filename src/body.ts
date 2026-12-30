@@ -14,18 +14,9 @@ export type BodyInput = {
   failedAttachments: string[]
 }
 
-export function threadKey(channelId: string, threadTs: string): string {
-  return `Slack ${channelId}:${threadTs}`
-}
-
 /** Names from Slack stay on one line, so they cannot add lines of their own to the bot's prompt. */
 function oneLine(value: string, max = 200): string {
   return value.replace(/[\s\u0000-\u001f\u007f\u0085\u2028\u2029]+/g, ' ').trim().slice(0, max)
-}
-
-export function buildSubject(channelId: string, threadTs: string, text: string): string {
-  const snippet = oneLine(text, 60)
-  return snippet ? `${threadKey(channelId, threadTs)} ${snippet}` : threadKey(channelId, threadTs)
 }
 
 /** The bot's instructions come first; the Slack text sits between markers the sender cannot guess. */

@@ -34,8 +34,8 @@ const chats = JSON.stringify({
     bot: 'demo-bot',
     chats: [
       { id: 'home-id', title: 'Home', lastActivityAt: 5_000, home: true, homeOf: 'owner', self: false, closed: false },
-      { id: SESSION, title: 'Slack C1:1.0 hello there', lastActivityAt: 4_000, home: false, self: false, closed: false },
-      { id: 'old', title: 'Slack C1:1.0 hello there', lastActivityAt: 10, home: false, self: false, closed: true }
+      { id: SESSION, title: 'Slack message 0123456789ab', lastActivityAt: 4_000, home: false, self: false, closed: false },
+      { id: 'old', title: 'Slack message 0123456789ab', lastActivityAt: 10, home: false, self: false, closed: true }
     ]
   }
 })
@@ -61,8 +61,8 @@ describe('orca CLI output parsing', () => {
   it('finds the new chat by its title among open chats', () => {
     const rows = parseBotChats(chats)
     expect(rows).toHaveLength(3)
-    expect(pickNewChat(rows, 'Slack C1:1.0', 3_000)).toBe(SESSION)
-    expect(pickNewChat(rows, 'Slack C1:9.9', 3_000)).toBeNull()
+    expect(pickNewChat(rows, 'Slack message 0123456789ab', 3_000)).toBe(SESSION)
+    expect(pickNewChat(rows, 'Slack message ffffffffffff', 3_000)).toBeNull()
   })
 })
 
@@ -83,15 +83,13 @@ describe('OrcaClient.sendToBot', () => {
     const fake = fakeExec({ orchestration: fullSend })
     const client = new OrcaClient('orca', 'demo-bot', fake.exec)
     const receipt = await client.sendToBot({
-      subject: 'Slack C1:1.0 hi',
       body: 'hello body',
-      chatId: null,
-      threadKey: 'Slack C1:1.0'
+      chatId: null
     })
     expect(receipt.chatId).toBe(SESSION)
     expect(fake.calls[0]).toEqual([
       'orchestration', 'send', '--to', 'bot:demo-bot', '--chat', 'new', '--type', 'question',
-      '--subject', 'Slack C1:1.0 hi', '--body-file', expect.any(String), '--json', '--full',
+      '--subject', expect.stringMatching(/^Slack message [0-9a-f]{12}$/), '--body-file', expect.any(String), '--json', '--full',
       '--from', 'orca-slack'
     ])
     expect(fake.body()).toBe('hello body')
@@ -99,22 +97,25 @@ describe('OrcaClient.sendToBot', () => {
 
   it('falls back to orca bot chats when the receipt names no chat', async () => {
     const concise = JSON.stringify({ ok: true, result: { messageId: 'msg_x' } })
-    const fake = fakeExec({ orchestration: concise, bot: chats })
-    const client = new OrcaClient('orca', 'demo-bot', fake.exec, () => 4_500)
+    const calls: string[][] = []
+    const exec: Exec = async (_file, args) => {
+      calls.push(args)
+      const subject = calls[0]![calls[0]!.indexOf('--subject') + 1]!
+      return { stdout: args[0] === 'bot' ? chats.replace('Slack message 0123456789ab', subject) : concise, stderr: '', code: 0 }
+    }
+    const client = new OrcaClient('orca', 'demo-bot', exec, () => 4_500)
     const receipt = await client.sendToBot({
-      subject: 'Slack C1:1.0 hello there',
       body: 'b',
-      chatId: null,
-      threadKey: 'Slack C1:1.0'
+      chatId: null
     })
     expect(receipt.chatId).toBe(SESSION)
-    expect(fake.calls[1]).toEqual(['bot', 'chats', '--bot', 'demo-bot', '--json'])
+    expect(calls[1]).toEqual(['bot', 'chats', '--bot', 'demo-bot', '--json'])
   })
 
   it('sends a known thread to its chat', async () => {
     const fake = fakeExec({ orchestration: fullSend })
     const client = new OrcaClient('orca', 'demo-bot', fake.exec)
-    await client.sendToBot({ subject: 's', body: 'b', chatId: SESSION, threadKey: 'k' })
+    await client.sendToBot({ body: 'b', chatId: SESSION })
     expect(fake.calls[0]![fake.calls[0]!.indexOf('--chat') + 1]).toBe(SESSION)
     expect(fake.calls[0]!.slice(-2)).toEqual(['--from', 'orca-slack'])
   })
@@ -122,7 +123,7 @@ describe('OrcaClient.sendToBot', () => {
   it('passes ORCA_FROM as --from when set', async () => {
     const fake = fakeExec({ orchestration: fullSend })
     const client = new OrcaClient('orca', 'demo-bot', fake.exec, Date.now, 'term_abc')
-    await client.sendToBot({ subject: 's', body: 'b', chatId: SESSION, threadKey: 'k' })
+    await client.sendToBot({ body: 'b', chatId: SESSION })
     expect(fake.calls[0]!.slice(-2)).toEqual(['--from', 'term_abc'])
   })
 })

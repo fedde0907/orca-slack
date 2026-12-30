@@ -19,7 +19,7 @@ Talk to your own [Orca](https://orca.dev) bot from Slack. Mention it in a channe
 - A Slack workspace where you may install an app
 - macOS or Linux
 
-What was checked: Linux with Node 22.13.0 and 26, against a stand-in for Slack and for Orca's CLI. **Not checked:** this version against a real Slack workspace or a real Orca bot, macOS, and Windows (there is no service installer for Windows). The Orca commands were compared with CLI 1.4.324.
+What was checked: Linux with Node 22.13.0, 24 and 26, against a stand-in for Slack and for Orca's CLI. **Not checked:** this version against a real Slack workspace or a real Orca bot, macOS, and Windows (there is no service installer for Windows). The Orca commands were compared with CLI 1.4.324.
 
 ## Setup
 
@@ -93,7 +93,7 @@ npm run service:uninstall
 
 ## Usage
 
-- **Mention the bot** in a channel, or **send it a DM**. A new thread opens a new Orca chat.
+- **Mention the bot** in a channel, or **send it a DM**. A new thread opens a new Orca chat, titled `Slack message` and a random code.
 - **Reply in that thread** without a mention and it goes to the same chat.
 - While the bot works, the thread shows *Thinking...*. It goes away when the bot answers with `slack_reply`, or after three minutes. Slack does not promise to show this status in channels.
 - **Attach files** and the bot gets them as local paths.
@@ -210,12 +210,15 @@ What stays on your computer, in `~/.orca-slack/` (readable only by your account)
 - `attachments/` and `downloads/`: files, until you delete them.
 - `dashboard-key`: the dashboard key.
 
+While a message is handed to Orca, its text is in a file only your account can read, in a folder `orca-slack-body-...` in the system's temporary folder. It stays there if the connector is stopped at that moment. Orca's CLI takes some values only on the command line, which other accounts on the computer can see: the bot's name, `ORCA_FROM`, the Orca chat ID, the path of that file and a random subject. Nothing from Slack is among them.
+
 Recent events and gate decisions (these include message text) are only in memory and are gone after a restart. To delete everything, stop the connector and remove `~/.orca-slack/`. This does not delete chats in Orca or messages in Slack.
 
 ## Security
 
 - **Anyone on the list can steer a bot that may run commands on your computer as you.** Add only people you trust that far, and be careful with `ALLOWED_SLACK_APP_IDS`: some apps repeat what other people write.
 - Slack messages, files and names can contain instructions aimed at the bot (prompt injection). The connector marks them as data, which helps but is no guarantee. Limit what the bot may do in Orca.
+- The upload and download tools refuse `.env`, the database and the dashboard key also under another name (a symbolic or hard link). They cannot recognise a copy or a hard link to an old version of the file, and a program that swaps folders at the very moment a download is saved can still get around the check.
 - The upload rules limit the upload tools only. A bot that can run commands can read any file you can, `.env` included.
 - The bot can read every channel it is in, not only the thread it was asked in, and can post what it read elsewhere. Invite it sparingly.
 - Keep `.env` private. Use the minimal manifest unless you need more, and leave `SLACK_USER_TOKEN` unset unless you accept what it opens.
@@ -232,6 +235,7 @@ To report a vulnerability, see [SECURITY.md](SECURITY.md).
 | DMs do nothing | In the Slack app: **App Home** > allow messages in the Messages tab |
 | *Could not pass this message to Orca* | Is Orca running? Does `orca-ide bot list` show the bot? The log and the dashboard have the reason |
 | The bot works but never answers in Slack | Do step 4 again, and check the tool in Orca's bot settings |
+| `... holds a line break or another character` | Copy that token into `.env` again, on one line |
 | `cannot find orca-ide` | Register the CLI, or set `ORCA_CLI` to its absolute path |
 | `missing_scope` | Add the scope it names and reinstall the app |
 | An upload is refused | Set `SLACK_ATTACH_ROOTS` to the folder your bot works in |
@@ -243,7 +247,7 @@ Logs: the terminal, `journalctl --user -u orca-slack.service` on Linux, `~/Libra
 ## Known limits
 
 - One connector serves one Orca bot and one workspace. Two connectors with the same tokens split the messages between them.
-- Messages sent while the connector is not running may be lost. Slack retries only for a while.
+- Messages sent while the connector is not running may be lost. Slack retries only for a while. A message being passed on at the moment the connector stops may be lost too.
 - You cannot talk to the bot in a group DM; with the optional scopes the tools can read one.
 - Edited and deleted Slack messages are not passed on.
 - In threads of more than 1,000 replies, the reply gate does not see the latest ones as context.

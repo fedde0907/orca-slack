@@ -108,7 +108,7 @@ export function parseBoolean(raw: string | undefined, fallback: boolean, name: s
 /** DECISION_API_URL wins, then GEMINI_API_KEY; with neither the gate is off. */
 export function loadDecisionConfig(env: NodeJS.ProcessEnv = process.env): DecisionConfig | null {
   const url = parseDeciderUrl(env.DECISION_API_URL)
-  const apiKey = env.GEMINI_API_KEY?.trim()
+  const apiKey = optionalToken(env, 'GEMINI_API_KEY')
   if (!url && !apiKey) {
     return null
   }
@@ -117,7 +117,7 @@ export function loadDecisionConfig(env: NodeJS.ProcessEnv = process.env): Decisi
     failOpen: parseBoolean(env.DECISION_API_FAIL_OPEN, true, 'DECISION_API_FAIL_OPEN')
   }
   if (url) {
-    return { ...common, kind: 'http', url, token: env.DECISION_API_TOKEN?.trim() || null }
+    return { ...common, kind: 'http', url, token: optionalToken(env, 'DECISION_API_TOKEN') }
   }
   return {
     ...common,
@@ -153,6 +153,22 @@ function parseThreshold(raw: string | undefined): number {
     throw new Error(`DECISION_THRESHOLD must be a number from 0 to 1, got ${raw}`)
   }
   return value
+}
+
+/** HTTP errors quote a header value they cannot send, so such a token is refused before any request. Never repeats it. */
+function headerSafe(value: string, key: string): string {
+  if (!/^[\x20-\x7e]*$/.test(value)) {
+    throw new Error(`${key} holds a line break or another character a token cannot have. Copy it again into .env, on one line.`)
+  }
+  return value
+}
+
+function requiredToken(env: NodeJS.ProcessEnv, key: string): string {
+  return headerSafe(required(env, key), key)
+}
+
+function optionalToken(env: NodeJS.ProcessEnv, key: string): string | null {
+  return headerSafe(env[key]?.trim() ?? '', key) || null
 }
 
 function required(env: NodeJS.ProcessEnv, key: string): string {
@@ -231,10 +247,7 @@ export function loadFileLimits(env: NodeJS.ProcessEnv, protectedFiles: string[],
     downloadDir,
     downloadRoots: pathList(env.SLACK_DOWNLOAD_ROOTS),
     attachRoots: [...(attachRoots.length > 0 ? attachRoots : startFolderRoot(startFolder)), attachmentsDir(env)],
-    protectedFiles: protectedFiles.flatMap((path) => {
-      const full = resolve(path)
-      return [full, `${full}-wal`, `${full}-shm`, `${full}-journal`]
-    }),
+    protectedFiles: protectedFiles.map((path) => resolve(path)),
     maxDownloadBytes: parseBytes(env.SLACK_DOWNLOAD_MAX_BYTES, DEFAULT_MAX_DOWNLOAD_BYTES, 'SLACK_DOWNLOAD_MAX_BYTES'),
     maxAttachBytes: parseBytes(env.SLACK_ATTACH_MAX_BYTES, DEFAULT_MAX_ATTACH_BYTES, 'SLACK_ATTACH_MAX_BYTES')
   }
@@ -244,8 +257,8 @@ export function loadFileLimits(env: NodeJS.ProcessEnv, protectedFiles: string[],
 export function loadMcpConfig(env: NodeJS.ProcessEnv = process.env, envFile?: string) {
   const dbPath = defaultDbPath(env)
   return {
-    slackBotToken: required(env, 'SLACK_BOT_TOKEN'),
-    slackUserToken: env.SLACK_USER_TOKEN?.trim() || null,
+    slackBotToken: requiredToken(env, 'SLACK_BOT_TOKEN'),
+    slackUserToken: optionalToken(env, 'SLACK_USER_TOKEN'),
     dbPath,
     files: loadFileLimits(env, [dbPath, dashboardKeyPath(dbPath), ...(envFile ? [envFile] : [])])
   }
@@ -286,8 +299,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const language = parseLanguage(env.CONNECTOR_LANG)
   const dashboardPort = parseDashboardPort(env.DASHBOARD_PORT)
   return {
-    slackBotToken: required(env, 'SLACK_BOT_TOKEN'),
-    slackAppToken: required(env, 'SLACK_APP_TOKEN'),
+    slackBotToken: requiredToken(env, 'SLACK_BOT_TOKEN'),
+    slackAppToken: requiredToken(env, 'SLACK_APP_TOKEN'),
     allowed,
     orcaBotName: required(env, 'ORCA_BOT_NAME'),
     orcaCli: env.ORCA_CLI?.trim() || defaultOrcaCli(),

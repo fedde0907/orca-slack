@@ -1,3 +1,4 @@
+import { redactSecrets } from './log.js'
 import type { SlackApi } from './slack-api.js'
 
 export type DecisionConfig = {
@@ -171,6 +172,8 @@ export async function askDecision(
   fetchImpl: FetchLike = fetch
 ): Promise<Decision> {
   const call = config.kind === 'http' ? httpCall(config, request) : geminiCall(config, request)
+  // The reason goes to the log and the dashboard, and gets cut there; a piece of a secret must not survive that.
+  const redact = (text: string) => redactSecrets(text, [config.kind === 'http' ? config.token : config.apiKey])
   const controller = new AbortController()
   let timer: ReturnType<typeof setTimeout> | undefined
   const timeout = new Promise<never>((_, reject) => {
@@ -188,12 +191,13 @@ export async function askDecision(
         if (!res.ok) {
           throw new Error(`HTTP ${res.status}${await errorCode(res)}`)
         }
-        return call.read(await res.json())
+        const decision = call.read(await res.json())
+        return decision.reason === undefined ? decision : { ...decision, reason: redact(decision.reason) }
       })(),
       timeout
     ])
   } catch (error) {
-    return { shouldReply: config.failOpen, error: error instanceof Error ? error.message : String(error) }
+    return { shouldReply: config.failOpen, error: redact(error instanceof Error ? error.message : String(error)) }
   } finally {
     clearTimeout(timer)
   }

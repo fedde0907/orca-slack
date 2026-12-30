@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import { constants } from 'node:fs'
-import { lstat, mkdir, open, realpath, rename, rm, stat } from 'node:fs/promises'
+import { lstat, mkdir, open, readlink, realpath, rename, rm, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { FileLimits } from './slack-context.js'
@@ -22,15 +22,40 @@ async function realRoots(roots: string[]): Promise<string[]> {
   return out
 }
 
-/** Protected files as given and through symlinks, so one not created yet (a -wal file) is covered too. */
-async function protectedPaths(limits: FileLimits): Promise<string[]> {
-  const out: string[] = []
-  for (const path of limits.protectedFiles.map((p) => resolve(p))) {
-    const parent = await realpath(dirname(path)).catch(() => dirname(path))
-    out.push(path, join(parent, basename(path)))
+type Protected = { paths: string[]; ids: Set<string> }
+
+/** The file itself, whatever name or hard link leads to it. */
+const fileId = (info: { dev: bigint; ino: bigint }) => `${info.dev}:${info.ino}`
+
+/** SQLite puts these beside the real database file. */
+const SQLITE_SUFFIXES = ['', '-wal', '-shm', '-journal']
+
+/** Each name a path has on its way through symlinks, the last one maybe of a file that is not there yet. */
+async function namesOf(path: string): Promise<string[]> {
+  const out = [path]
+  let current = path
+  for (let hop = 0; hop < 40; hop++) {
+    const parent = await realpath(dirname(current)).catch(() => dirname(current))
+    current = join(parent, basename(current))
+    out.push(current)
+    const target = await readlink(current).catch(() => null)
+    if (target === null) {
+      break
+    }
+    current = resolve(parent, target)
   }
   return out
 }
+
+/** The connector's own files by name, so one not created yet (a -wal file) is covered, and by identity. */
+async function protectedFiles(limits: FileLimits): Promise<Protected> {
+  const names = (await Promise.all(limits.protectedFiles.map((path) => namesOf(resolve(path))))).flat()
+  const paths = [...new Set(names.flatMap((name) => SQLITE_SUFFIXES.map((suffix) => name + suffix)))]
+  const infos = await Promise.all(paths.map((path) => stat(path, { bigint: true }).catch(() => null)))
+  return { paths, ids: new Set(infos.flatMap((info) => (info ? [fileId(info)] : []))) }
+}
+
+const OWN_FILE = "it is one of the connector's own files (.env, database or dashboard key)"
 
 /** The home folder as given and through symlinks (/home -> /var/home). */
 async function homes(): Promise<string[]> {
@@ -63,9 +88,9 @@ const SENSITIVE_NAME = /^(\.env(\..+)?|\.envrc|\.netrc|\.npmrc|\.pypirc|\.git-cr
 const APP_DATA = ['Library', 'AppData']
 
 /** Secrets and keys never leave the machine through an upload. */
-export function sensitiveReason(realPath: string, protectedFiles: string[], homes: string[] = [homedir()]): string | null {
-  if (protectedFiles.includes(realPath)) {
-    return 'it is one of the connector\'s own files (.env, database or dashboard key)'
+export function sensitiveReason(realPath: string, protectedPaths: string[], homes: string[] = [homedir()]): string | null {
+  if (protectedPaths.includes(realPath)) {
+    return OWN_FILE
   }
   if (homes.some((home) => APP_DATA.some((name) => isInside(realPath, join(home, name))))) {
     return 'it is inside the app data folder (~/Library or ~/AppData)'
@@ -93,7 +118,7 @@ function visibleUnder(real: string, roots: string[]): boolean {
 }
 
 /** Resolves a local file to upload: follows symlinks, must be a regular file inside an attach root, not a secret. */
-export async function checkAttachPath(path: string, limits: FileLimits): Promise<{ path: string; size: number }> {
+export async function checkAttachPath(path: string, limits: FileLimits): Promise<{ path: string; size: number; id: string }> {
   if (!path.trim()) {
     throw new Error('file_path is empty')
   }
@@ -107,21 +132,22 @@ export async function checkAttachPath(path: string, limits: FileLimits): Promise
   if (!visibleUnder(real, roots)) {
     throw new Error(`Refusing ${path}: hidden files and folders (names starting with ".") are not uploaded`)
   }
-  const reason = sensitiveReason(real, await protectedPaths(limits), await homes())
+  // By name only; readAttachment compares the identity, on the file it opened.
+  const reason = sensitiveReason(real, (await protectedFiles(limits)).paths, await homes())
   if (reason) {
     throw new Error(`Refusing ${path}: ${reason}`)
   }
-  const info = await stat(real)
+  const info = await stat(real, { bigint: true })
   if (!info.isFile()) {
     throw new Error(`Not a regular file: ${path}`)
   }
-  if (info.size === 0) {
+  if (info.size === 0n) {
     throw new Error(`File is empty: ${path}`)
   }
   if (info.size > limits.maxAttachBytes) {
     throw new Error(`File is ${info.size} bytes, over the ${limits.maxAttachBytes}-byte upload limit (SLACK_ATTACH_MAX_BYTES)`)
   }
-  return { path: real, size: info.size }
+  return { path: real, size: Number(info.size), id: fileId(info) }
 }
 
 /**
@@ -160,7 +186,7 @@ export async function resolveDownloadPath(
     throw new Error(`Refusing to write ${target}: its folder resolves outside the download roots`)
   }
   const finalPath = join(realParent, basename(target))
-  const present = await lstat(finalPath).catch(() => null)
+  const present = await lstat(finalPath, { bigint: true }).catch(() => null)
   if (present?.isSymbolicLink()) {
     throw new Error(`Refusing to write ${finalPath}: it is a symbolic link`)
   }
@@ -173,20 +199,25 @@ export async function resolveDownloadPath(
   if (!visibleUnder(finalPath, roots)) {
     throw new Error(`Refusing to write ${finalPath}: hidden files and folders (names starting with ".") are not download targets`)
   }
-  const reason = sensitiveReason(finalPath, await protectedPaths(limits), await homes())
+  const own = await protectedFiles(limits)
+  const reason = sensitiveReason(finalPath, own.paths, await homes()) ?? (present && own.ids.has(fileId(present)) ? OWN_FILE : null)
   if (reason) {
     throw new Error(`Refusing to write ${finalPath}: ${reason}`)
   }
   return finalPath
 }
 
-/** Reads the checked file through one handle, refusing a symlink swapped in after the check or a changed size. */
-export async function readAttachment(path: string, size: number): Promise<Buffer> {
-  const handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
+/** Reads the checked file through one handle. What counts is the file that is open now, not what the name led to before. */
+export async function readAttachment(file: { path: string; size: number; id: string }, limits: FileLimits): Promise<Buffer> {
+  // Without O_NONBLOCK a named pipe swapped in would block here.
+  const handle = await open(file.path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
   try {
-    const info = await handle.stat()
-    if (!info.isFile() || info.size !== size) {
+    const info = await handle.stat({ bigint: true })
+    if (!info.isFile() || Number(info.size) !== file.size || fileId(info) !== file.id) {
       throw new Error('The file changed while it was being read; try again')
+    }
+    if ((await protectedFiles(limits)).ids.has(file.id)) {
+      throw new Error(`Refusing ${file.path}: ${OWN_FILE}`)
     }
     return await handle.readFile()
   } finally {

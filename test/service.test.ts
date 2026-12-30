@@ -175,7 +175,7 @@ describe('a bot name with spaces', () => {
       calls.push(args)
       return { stdout: JSON.stringify({ ok: true, result: { messageId: 'm', chatId: 'c' } }), stderr: '', code: 0 }
     }
-    await new OrcaClient('orca', BOT, exec).sendToBot({ subject: 's', body: 'b', chatId: 'c', threadKey: 'k' })
+    await new OrcaClient('orca', BOT, exec).sendToBot({ body: 'b', chatId: 'c' })
     expect(calls[0]![calls[0]!.indexOf('--to') + 1]).toBe(`bot:${BOT}`)
     await new OrcaClient('orca', BOT, exec).listChats().catch(() => undefined)
     expect(calls[1]!.slice(0, 4)).toEqual(['bot', 'chats', '--bot', BOT])

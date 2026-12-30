@@ -182,7 +182,7 @@ describe('slack_reply', () => {
 describe('event log', () => {
   it('records sent, skipped with the gate reason, failed with the error, and someone not listed once', async () => {
     const { deps, store } = setup(async (request) => {
-      if (request.subject.includes('9.0')) {
+      if (request.body.includes('9.0')) {
         throw new Error('orca is closed\nstack')
       }
       return { messageId: 'm', chatId: 'chat-a' }

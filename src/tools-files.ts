@@ -38,6 +38,10 @@ export async function slackDownloadFile(
     throw new Error('Slack returned a sign-in page instead of the file; the bot needs files:read and access to the channel the file was shared in')
   }
   const data = await readCapped(res, max)
+  // The download took a while; look again at what is there now.
+  if ((await resolveDownloadPath(target, basename(target), ctx.files, overwrite)) !== target) {
+    throw new Error(`${target} changed during the download; try again`)
+  }
   await writeDownload(target, data, overwrite)
   return { path: target, name, mimetype: info.mimetype ?? null, size: data.byteLength }
 }
@@ -49,7 +53,7 @@ export async function readForUpload(ctx: SlackContext, path: string, filename?: 
   const file = await checkAttachPath(path, ctx.files)
   return {
     name: safeFileName(filename?.trim() || basename(file.path), 'file'),
-    data: await readAttachment(file.path, file.size)
+    data: await readAttachment(file, ctx.files)
   }
 }
 
