@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { App, SocketModeReceiver } from '@slack/bolt'
 import { combinedWhitelist } from './allow.js'
+import { isInBotHome } from './bot-homes.js'
 import { dashboardUrl, loadConfig, whitelistProblem, whitelistSize } from './config.js'
 import { startDashboard } from './dashboard.js'
 import { EventLog } from './events.js'
@@ -54,6 +55,10 @@ async function main(): Promise<void> {
   const log = (message: string, error?: unknown) =>
     console.error(redactSecrets(`[orca-slack] ${message} ${error instanceof Error ? error.message : (error ?? '')}`.trimEnd(), secrets))
 
+  if (await isInBotHome(config.downloadDir, config.botRoots)) {
+    log("DOWNLOAD_DIR is in a bot's home folder, so attachments are not saved; set it to a folder outside")
+  }
+
   const auth = await app.client.auth.test()
   const botUserId = auth.user_id
   const botId = auth.bot_id
@@ -74,6 +79,7 @@ async function main(): Promise<void> {
       downloadSlackFiles(files, {
         token: config.slackBotToken,
         downloadDir: config.downloadDir,
+        botRoots: config.botRoots,
         maxBytes: config.maxDownloadBytes,
         ...where
       }),

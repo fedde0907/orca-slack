@@ -49,12 +49,12 @@ const deps: ToolDeps & { ctx: SlackContext } = {
   ctx
 }
 
-await prepareUploadFolders()
+await prepareFolders()
 
 const server = new McpServer({ name: 'orca-slack', version: '0.1.0' })
 
-/** Never stops the server: the other tools work without uploads. */
-async function prepareUploadFolders(): Promise<void> {
+/** Never stops the server: the other tools work without these folders. */
+async function prepareFolders(): Promise<void> {
   const exportsFolder = expandPath(EXPORTS_LABEL)
   if (config.files.attachRoots.includes(exportsFolder)) {
     try {
@@ -63,9 +63,12 @@ async function prepareUploadFolders(): Promise<void> {
       logger.warn(`cannot create ${EXPORTS_LABEL}: ${(error as Error).message}`)
     }
   }
-  for (const folder of new Set([...config.files.attachRoots, config.files.downloadDir])) {
+  const downloads = [config.files.downloadDir, ...config.files.downloadRoots]
+  const uploads = [...config.files.attachRoots, config.files.downloadDir]
+  for (const folder of new Set([...uploads, ...downloads])) {
     if (await isInBotHome(folder, config.files.botRoots)) {
-      logger.warn(`${folder} is in a bot's home folder, so uploads from it are refused; use a folder outside it`)
+      const refused = [uploads.includes(folder) && 'uploads from it', downloads.includes(folder) && 'downloads to it'].filter(Boolean).join(' and ')
+      logger.warn(`${folder} is in a bot's home folder, so ${refused} are refused; use a folder outside it`)
     }
   }
 }
@@ -205,7 +208,7 @@ server.registerTool(
       out_path: z
         .string()
         .optional()
-        .describe('File or folder under the download folder or SLACK_DOWNLOAD_ROOTS; relative paths are under the download folder'),
+        .describe('File or folder under the download folder or SLACK_DOWNLOAD_ROOTS; relative paths are under the download folder. Never in a bot home folder'),
       overwrite: z.boolean().optional().describe('Replace an existing file (default false)')
     }
   },

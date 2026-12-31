@@ -3,7 +3,7 @@ import { buildBody } from './body.js'
 import { askDecision, recentThreadMessages, type DecisionConfig, type FetchLike } from './decision.js'
 import type { EventLog, EventResult } from './events.js'
 import { outcomeOf, type ReplyGate } from './gate.js'
-import type { SlackFile } from './files.js'
+import type { SavedAttachments, SlackFile } from './files.js'
 import { MESSAGES, type Language } from './messages.js'
 import { OrcaCliError, type SendToBot, type SendReceipt } from './orca.js'
 import type { SlackApi } from './slack-api.js'
@@ -33,7 +33,7 @@ export type HandlerDeps = {
   downloadFiles: (
     files: SlackFile[] | undefined,
     where: { channelId: string; ts: string }
-  ) => Promise<{ paths: string[]; failed: string[] }>
+  ) => Promise<SavedAttachments>
   allowed: Whitelist
   self: SelfIdentity
   /** Language of the bot's instructions and of the failure notice in Slack. */
@@ -255,6 +255,9 @@ export async function handleSlackEvent(
           : deps.slack.channelName(event.channel).catch(() => null),
         deps.downloadFiles(event.files, { channelId: event.channel, ts: event.ts })
       ])
+      if (files.inBotHome) {
+        deps.log?.(`attachments of ${event.channel}:${event.ts} were not saved: DOWNLOAD_DIR leads into a bot's home folder; set it to a folder outside`)
+      }
       const text = event.text ?? ''
       const body = buildBody({
         senderName: senderName ?? postedName,
@@ -266,7 +269,8 @@ export async function handleSlackEvent(
         messageTs: event.ts,
         text,
         attachmentPaths: files.paths,
-        failedAttachments: files.failed
+        failedAttachments: files.failed,
+        attachmentsInBotHome: files.inBotHome
       }, deps.language)
       const known = deps.store.getChatId(event.channel, threadTs)
       let receipt: SendReceipt

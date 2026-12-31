@@ -25,7 +25,7 @@ describe('attachments people send', () => {
     expect(name.endsWith('가.pdf')).toBe(true)
   })
 
-  const where = (downloadDir: string) => ({ token: TOKEN, downloadDir, channelId: 'C1', ts: '1.0', maxBytes: 10 })
+  const where = (downloadDir: string) => ({ token: TOKEN, downloadDir, botRoots: [], channelId: 'C1', ts: '1.0', maxBytes: 10 })
   const slackUrl = 'https://files.slack.com/files-pri/T1-F1/a.txt'
 
   it('never sends the token off Slack: remote files, look-alike hosts, redirects', async () => {

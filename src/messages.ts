@@ -25,6 +25,7 @@ type Messages = {
     messageTs: string
     attachments: string
     failedAttachments: string
+    attachmentsInBotHome: string
     message: string
     noText: string
   }
@@ -51,6 +52,7 @@ export const MESSAGES: Record<Language, Messages> = {
       messageTs: 'Message ts',
       attachments: 'Attachments (local paths)',
       failedAttachments: 'Attachments not downloaded',
+      attachmentsInBotHome: "The connector's DOWNLOAD_DIR leads into a bot's home folder, where nothing is saved. It must be a folder outside.",
       message: 'Message, between the two marker lines:',
       noText: '(no text)'
     }
@@ -75,6 +77,7 @@ export const MESSAGES: Record<Language, Messages> = {
       messageTs: '메시지 ts',
       attachments: '첨부 파일(로컬 경로)',
       failedAttachments: '내려받지 못한 첨부',
+      attachmentsInBotHome: '커넥터의 DOWNLOAD_DIR이 봇의 홈 폴더로 이어져 저장하지 않았습니다. 밖에 있는 폴더로 바꿔야 합니다.',
       message: '메시지(아래 두 표시 줄 사이):',
       noText: '(본문 없음)'
     }

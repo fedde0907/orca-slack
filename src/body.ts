@@ -12,6 +12,7 @@ export type BodyInput = {
   text: string
   attachmentPaths: string[]
   failedAttachments: string[]
+  attachmentsInBotHome?: boolean
 }
 
 /** Names from Slack stay on one line, so they cannot add lines of their own to the bot's prompt. */
@@ -45,6 +46,9 @@ export function buildBody(input: BodyInput, language: Language = 'en', marker = 
   }
   if (input.failedAttachments.length > 0) {
     lines.push(`- ${m.failedAttachments}: ${input.failedAttachments.map((name) => oneLine(name)).join(', ')}`)
+    if (input.attachmentsInBotHome) {
+      lines.push(`  - ${m.attachmentsInBotHome}`)
+    }
   }
   lines.push('', m.message, `--- slack message ${marker} ---`, input.text.trim() || m.noText, `--- end of slack message ${marker} ---`)
   return lines.join('\n')

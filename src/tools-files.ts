@@ -42,7 +42,7 @@ export async function slackDownloadFile(
   if ((await resolveDownloadPath(target, basename(target), ctx.files, overwrite)) !== target) {
     throw new Error(`${target} changed during the download; try again`)
   }
-  await writeDownload(target, data, overwrite)
+  await writeDownload(target, data, overwrite, ctx.files)
   return { path: target, name, mimetype: info.mimetype ?? null, size: data.byteLength }
 }
 

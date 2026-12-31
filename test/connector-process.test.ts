@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { createServer, type AddressInfo } from 'node:net'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
@@ -119,6 +119,23 @@ describe.skipIf(process.platform === 'win32').concurrent('messages around a lost
       expect(connector.output()).toContain('cannot use [redacted]')
       expect(decodeURIComponent(connector.posts[0]!)).toContain('Could not pass this message to Orca.')
       expect((await events()) + connector.output() + connector.posts[0]).not.toContain('credential')
+    })
+  })
+
+  it("passes a message on once when its attachments would be saved in a bot's home", { timeout: TIMEOUT }, async () => {
+    await withConnector({ env: { DOWNLOAD_DIR: '~/.orca/bots/demo/in' }, resend: true }, async (connector) => {
+      await connector.connected()
+      connector.send('mention', { ...mention, files: [{ id: 'F1', name: 'plan.txt', url_private: 'https://files.slack.com/a' }] })
+      await until('the message to reach Orca', () => connector.sentToOrca().length > 0)
+      connector.askToReconnect()
+      await until('the second delivery to be confirmed', () => connector.acked.filter((id) => id === 'mention').length >= 2)
+      expect(connector.sentToOrca()).toHaveLength(1)
+      expect(connector.sentToOrca()[0]!.body).toContain('Attachments not downloaded: plan.txt')
+      expect(connector.sentToOrca()[0]!.body).toContain("DOWNLOAD_DIR leads into a bot's home folder")
+      expect(connector.output()).toContain('so attachments are not saved')
+      expect(connector.output()).toContain('were not saved: DOWNLOAD_DIR')
+      expect(connector.posts).toEqual([])
+      expect(existsSync(join(connector.home, '.orca'))).toBe(false)
     })
   })
 
