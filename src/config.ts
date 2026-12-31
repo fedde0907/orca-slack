@@ -1,6 +1,5 @@
-import { realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { delimiter, join, resolve, sep } from 'node:path'
+import { delimiter, join, resolve } from 'node:path'
 import type { Whitelist } from './allow.js'
 import { MESSAGES, parseLanguage, type Language } from './messages.js'
 import { dashboardKeyPath } from './private-files.js'
@@ -197,6 +196,23 @@ export function attachmentsDir(env: NodeJS.ProcessEnv = process.env): string {
   return pathSetting(env.DOWNLOAD_DIR, 'attachments')
 }
 
+/** Where a bot saves files meant for Slack. Fixed, so the tools can name it without showing a path of this computer. */
+export const EXPORTS_LABEL = '~/.orca-slack/exports'
+
+/** What the tools tell a bot: where to save a file for Slack, and where uploads come from. Full paths stay out of it. */
+export function uploadPlaces(limits: FileLimits): { save: string; from: string } {
+  const received = 'the attachment folder and the default download folder'
+  return limits.attachRoots.includes(expandPath(EXPORTS_LABEL))
+    ? { save: EXPORTS_LABEL, from: `${EXPORTS_LABEL}, any other folder listed in SLACK_ATTACH_ROOTS, ${received}` }
+    : { save: 'a folder listed in SLACK_ATTACH_ROOTS', from: `the folders listed in SLACK_ATTACH_ROOTS, ${received}` }
+}
+
+/** The folders Orca keeps bot homes in: the usual one, and the one of an Orca with its own data folder. */
+function botRoots(env: NodeJS.ProcessEnv): string[] {
+  const dataDir = env.ORCA_USER_DATA_PATH?.trim()
+  return [join(homedir(), '.orca', 'bots'), ...(dataDir ? [join(expandPath(dataDir), 'bots')] : [])]
+}
+
 /** On Linux /usr/bin/orca is usually the GNOME screen reader; Orca installs its CLI as orca-ide there. */
 export function defaultOrcaCli(platform: NodeJS.Platform = process.platform): string {
   return platform === 'linux' ? 'orca-ide' : 'orca'
@@ -225,28 +241,14 @@ function pathList(raw: string | undefined): string[] {
 export const DEFAULT_MAX_DOWNLOAD_BYTES = 10 * 1024 * 1024
 export const DEFAULT_MAX_ATTACH_BYTES = 100 * 1024 * 1024
 
-/** The MCP server's start folder, unless that is the home folder or above it: too much to offer by default. */
-function startFolderRoot(folder: string): string[] {
-  const real = (path: string) => {
-    try {
-      return realpathSync(path)
-    } catch {
-      return resolve(path)
-    }
-  }
-  const start = real(folder)
-  const base = start.endsWith(sep) ? start : start + sep
-  return `${real(homedir())}${sep}`.startsWith(base) ? [] : [start]
-}
-
 /** Where slack_download_file may write and slack_attach / slack_reply may read (see README). */
-export function loadFileLimits(env: NodeJS.ProcessEnv, protectedFiles: string[], startFolder = process.cwd()): FileLimits {
-  const downloadDir = pathSetting(env.SLACK_DOWNLOAD_DIR, 'downloads')
-  const attachRoots = pathList(env.SLACK_ATTACH_ROOTS)
+export function loadFileLimits(env: NodeJS.ProcessEnv, protectedFiles: string[]): FileLimits {
+  const listed = pathList(env.SLACK_ATTACH_ROOTS)
   return {
-    downloadDir,
+    downloadDir: pathSetting(env.SLACK_DOWNLOAD_DIR, 'downloads'),
     downloadRoots: pathList(env.SLACK_DOWNLOAD_ROOTS),
-    attachRoots: [...(attachRoots.length > 0 ? attachRoots : startFolderRoot(startFolder)), attachmentsDir(env)],
+    attachRoots: [...(listed.length > 0 ? listed : [expandPath(EXPORTS_LABEL)]), attachmentsDir(env)],
+    botRoots: botRoots(env),
     protectedFiles: protectedFiles.map((path) => resolve(path)),
     maxDownloadBytes: parseBytes(env.SLACK_DOWNLOAD_MAX_BYTES, DEFAULT_MAX_DOWNLOAD_BYTES, 'SLACK_DOWNLOAD_MAX_BYTES'),
     maxAttachBytes: parseBytes(env.SLACK_ATTACH_MAX_BYTES, DEFAULT_MAX_ATTACH_BYTES, 'SLACK_ATTACH_MAX_BYTES')

@@ -140,10 +140,27 @@ All in `.env`; restart the connector after a change. A background service keeps 
 | `SLACK_DOWNLOAD_DIR` | `~/.orca-slack/downloads` | Where `slack_download_file` saves |
 | `SLACK_DOWNLOAD_ROOTS` | none | More folders it may save to, separated by `:` |
 | `SLACK_DOWNLOAD_MAX_BYTES` | 10 MB | Size limit, also for attachments |
-| `SLACK_ATTACH_ROOTS` | the folder the MCP server starts in | Folders uploads may come from, separated by `:` |
+| `SLACK_ATTACH_ROOTS` | `~/.orca-slack/exports` | Folders uploads may come from, separated by `:`; replaces the default ([Uploads](#uploads)) |
 | `SLACK_ATTACH_MAX_BYTES` | 100 MB | Upload size limit |
 
-Uploads are also allowed from the attachment and download folders. The start folder never counts when it is your home folder or above it; set `SLACK_ATTACH_ROOTS` then.
+## Uploads
+
+`slack_attach` and `slack_reply` upload files from these folders only:
+
+- `~/.orca-slack/exports`, where the bot saves files meant for Slack. The MCP server creates it. If you set `SLACK_ATTACH_ROOTS`, the folders listed there are used instead.
+- `DOWNLOAD_DIR` and `SLACK_DOWNLOAD_DIR`, so a file that came from Slack can be sent on. For a folder from `SLACK_DOWNLOAD_ROOTS`, list it in `SLACK_ATTACH_ROOTS` too.
+
+To add folders, list them together with the default one:
+
+```sh
+SLACK_ATTACH_ROOTS=~/.orca-slack/exports:~/reports
+```
+
+List folders that hold only what may be shared. The folder the MCP server starts in, your home folder and the temporary folder are not included unless you list them.
+
+A bot's home folder (its memory and settings) is never uploaded from, for any bot, whatever the settings say. That includes folders inside it and links to it. If a folder above points into a bot's home, uploads from it are refused and the MCP server says so on stderr when it starts. Bot homes are the folders in `~/.orca/bots` (and in `bots` below `ORCA_USER_DATA_PATH`, if set), and any folder with a `bot.json` next to a `SOUL.md` or `MEMORY.md`.
+
+**Updating from an earlier version:** uploads from the folder the MCP server starts in no longer work by default. Save such files in `~/.orca-slack/exports`, or list their folder if it is outside the bot's home. If you already set `SLACK_ATTACH_ROOTS`, the same folders stay allowed, except bot homes. An MCP server that is already running keeps the old rules until you restart it, so after `npm run build` close and reopen the bot's chats.
 
 ## MCP tools
 
@@ -207,7 +224,7 @@ There is no telemetry. The connector opens no port to the outside.
 What stays on your computer, in `~/.orca-slack/` (readable only by your account):
 
 - `connector.db`: channel, thread and chat IDs, the list of who may ask with the names the dashboard saved, gate settings, and event IDs of the last 24 hours. No message text.
-- `attachments/` and `downloads/`: files, until you delete them.
+- `attachments/`, `downloads/` and `exports/`: files, until you delete them.
 - `dashboard-key`: the dashboard key.
 
 While a message is handed to Orca, its text is in a file only your account can read, in a folder `orca-slack-body-...` in the system's temporary folder. It stays there if the connector is stopped at that moment. Orca's CLI takes some values only on the command line, which other accounts on the computer can see: the bot's name, `ORCA_FROM`, the Orca chat ID, the path of that file and a random subject. Nothing from Slack is among them.
@@ -218,7 +235,7 @@ Recent events and gate decisions (these include message text) are only in memory
 
 - **Anyone on the list can steer a bot that may run commands on your computer as you.** Add only people you trust that far, and be careful with `ALLOWED_SLACK_APP_IDS`: some apps repeat what other people write.
 - Slack messages, files and names can contain instructions aimed at the bot (prompt injection). The connector marks them as data, which helps but is no guarantee. Limit what the bot may do in Orca.
-- The upload and download tools refuse `.env`, the database and the dashboard key also under another name (a symbolic or hard link). They cannot recognise a copy or a hard link to an old version of the file, and a program that swaps folders at the very moment a download is saved can still get around the check.
+- The upload and download tools refuse `.env`, the database and the dashboard key also under another name (a symbolic or hard link). The upload tools refuse a bot's home folder the same way. They cannot recognise a copy, a hard link to an old version of the file, or a hard link into a bot's home that is not in one of the `bots` folders [above](#uploads), and a program that swaps folders at the very moment a file is checked can still get around it.
 - The upload rules limit the upload tools only. A bot that can run commands can read any file you can, `.env` included.
 - The bot can read every channel it is in, not only the thread it was asked in, and can post what it read elsewhere. Invite it sparingly.
 - Keep `.env` private. Use the minimal manifest unless you need more, and leave `SLACK_USER_TOKEN` unset unless you accept what it opens.
@@ -238,7 +255,7 @@ To report a vulnerability, see [SECURITY.md](SECURITY.md).
 | `... holds a line break or another character` | Copy that token into `.env` again, on one line |
 | `cannot find orca-ide` | Register the CLI, or set `ORCA_CLI` to its absolute path |
 | `missing_scope` | Add the scope it names and reinstall the app |
-| An upload is refused | Set `SLACK_ATTACH_ROOTS` to the folder your bot works in |
+| An upload is refused | Have the bot save the file in `~/.orca-slack/exports`, or in a listed folder if you set `SLACK_ATTACH_ROOTS` ([Uploads](#uploads)) |
 | The dashboard asks for a key | Open the link from `npm run dashboard` |
 | The dashboard could not listen | Another program has the port; set `DASHBOARD_PORT` |
 

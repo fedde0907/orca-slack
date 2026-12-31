@@ -3,6 +3,8 @@ import { constants } from 'node:fs'
 import { lstat, mkdir, open, readlink, realpath, rename, rm, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { botHomeReason, fileId, hardLinkReason } from './bot-homes.js'
+import { expandPath, uploadPlaces } from './config.js'
 import type { FileLimits } from './slack-context.js'
 import { safeFileName } from './files.js'
 
@@ -23,9 +25,6 @@ async function realRoots(roots: string[]): Promise<string[]> {
 }
 
 type Protected = { paths: string[]; ids: Set<string> }
-
-/** The file itself, whatever name or hard link leads to it. */
-const fileId = (info: { dev: bigint; ino: bigint }) => `${info.dev}:${info.ino}`
 
 /** SQLite puts these beside the real database file. */
 const SQLITE_SUFFIXES = ['', '-wal', '-shm', '-journal']
@@ -117,32 +116,46 @@ function visibleUnder(real: string, roots: string[]): boolean {
   )
 }
 
-/** Resolves a local file to upload: follows symlinks, must be a regular file inside an attach root, not a secret. */
+const CHANGED = 'The file changed while it was being read; try again'
+
+/** Resolves a local file to upload: follows symlinks, must be a regular file inside an attach root, not a secret or part of a bot's home. Errors name the file only: they may end up in Slack. */
 export async function checkAttachPath(path: string, limits: FileLimits): Promise<{ path: string; size: number; id: string }> {
   if (!path.trim()) {
     throw new Error('file_path is empty')
   }
-  const real = await realpath(resolve(path)).catch(() => {
-    throw new Error(`No such file: ${path}`)
+  const name = basename(path)
+  const real = await realpath(expandPath(path)).catch(() => {
+    throw new Error(`No such file: ${name}`)
   })
+  const info = await stat(real, { bigint: true }).catch(() => {
+    throw new Error(CHANGED)
+  })
+  const botHome = await botHomeReason(real, info, limits.botRoots)
+  if (botHome) {
+    throw new Error(`Refusing ${name}: ${botHome}`)
+  }
   const roots = await realRoots([...limits.attachRoots, limits.downloadDir])
   if (!roots.some((root) => isInside(real, root))) {
-    throw new Error(`Refusing ${path}: uploads may only come from ${limits.attachRoots.join(', ')} (set SLACK_ATTACH_ROOTS to change)`)
+    const { save, from } = uploadPlaces(limits)
+    throw new Error(`Refusing ${name}: uploads may only come from ${from}. Save files meant for Slack in ${save}`)
   }
   if (!visibleUnder(real, roots)) {
-    throw new Error(`Refusing ${path}: hidden files and folders (names starting with ".") are not uploaded`)
+    throw new Error(`Refusing ${name}: hidden files and folders (names starting with ".") are not uploaded`)
   }
-  // By name only; readAttachment compares the identity, on the file it opened.
-  const reason = sensitiveReason(real, (await protectedFiles(limits)).paths, await homes())
+  // Before the file is opened: closing the database here would drop SQLite's locks on it.
+  const own = await protectedFiles(limits)
+  const reason =
+    sensitiveReason(real, own.paths, await homes()) ??
+    (own.ids.has(fileId(info)) ? OWN_FILE : null) ??
+    (await hardLinkReason(info, limits.botRoots))
   if (reason) {
-    throw new Error(`Refusing ${path}: ${reason}`)
+    throw new Error(`Refusing ${name}: ${reason}`)
   }
-  const info = await stat(real, { bigint: true })
   if (!info.isFile()) {
-    throw new Error(`Not a regular file: ${path}`)
+    throw new Error(`Not a regular file: ${name}`)
   }
   if (info.size === 0n) {
-    throw new Error(`File is empty: ${path}`)
+    throw new Error(`File is empty: ${name}`)
   }
   if (info.size > limits.maxAttachBytes) {
     throw new Error(`File is ${info.size} bytes, over the ${limits.maxAttachBytes}-byte upload limit (SLACK_ATTACH_MAX_BYTES)`)
@@ -210,14 +223,21 @@ export async function resolveDownloadPath(
 /** Reads the checked file through one handle. What counts is the file that is open now, not what the name led to before. */
 export async function readAttachment(file: { path: string; size: number; id: string }, limits: FileLimits): Promise<Buffer> {
   // Without O_NONBLOCK a named pipe swapped in would block here.
-  const handle = await open(file.path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
+  const handle = await open(file.path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)).catch(() => {
+    throw new Error(CHANGED)
+  })
   try {
     const info = await handle.stat({ bigint: true })
     if (!info.isFile() || Number(info.size) !== file.size || fileId(info) !== file.id) {
-      throw new Error('The file changed while it was being read; try again')
+      throw new Error(CHANGED)
     }
     if ((await protectedFiles(limits)).ids.has(file.id)) {
-      throw new Error(`Refusing ${file.path}: ${OWN_FILE}`)
+      throw new Error(`Refusing ${basename(file.path)}: ${OWN_FILE}`)
+    }
+    // A folder above it may have been swapped for a link around the check; the path must still lead here without one.
+    const [real, now] = await Promise.all([realpath(file.path), stat(file.path, { bigint: true })]).catch(() => [null, null] as const)
+    if (real !== file.path || !now || fileId(now) !== file.id) {
+      throw new Error(CHANGED)
     }
     return await handle.readFile()
   } finally {

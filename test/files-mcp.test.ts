@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { Fetch } from '../src/slack-context.js'
@@ -32,7 +32,7 @@ describe('slack_download_file', () => {
     const files = tempLimits()
     const { ctx } = makeContext(infoHandler(), { files, fetch: fileFetch('hello', seen) })
     const res = await slackDownloadFile(ctx, TOKEN, { file_id: 'F1' })
-    expect(dirname(res.path)).toBe(files.downloadDir)
+    expect(res.path).toBe(join(realpathSync.native(files.downloadDir), 'F1-report.txt'))
     expect(res).toMatchObject({ name: 'report.txt', size: 5 })
     expect(readFileSync(res.path, 'utf8')).toBe('hello')
     expect(seen).toHaveLength(1)
@@ -87,7 +87,7 @@ describe('slack_download_file', () => {
     expect(existsSync(join(outside, 'new'))).toBe(false)
 
     const nested = await slackDownloadFile(ctx, TOKEN, { file_id: 'F1', out_path: 'sub/dir/' })
-    expect(nested.path).toBe(join(files.downloadDir, 'sub', 'dir', 'F1-report.txt'))
+    expect(nested.path).toBe(join(realpathSync.native(files.downloadDir), 'sub', 'dir', 'F1-report.txt'))
     const extra = await slackDownloadFile(
       makeContext(infoHandler(), { files: { ...files, downloadRoots: [outside] }, fetch: fileFetch('hello', []) }).ctx,
       TOKEN,
