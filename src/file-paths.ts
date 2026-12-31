@@ -3,7 +3,7 @@ import { constants } from 'node:fs'
 import { lstat, mkdir, open, readlink, realpath, rename, rm, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
-import { botHomeReason, fileId, hardLinkReason } from './bot-homes.js'
+import { fileId, isBotFile, isInBotHome, isLinkedToBotFile } from './bot-homes.js'
 import { expandPath, uploadPlaces } from './config.js'
 import type { FileLimits } from './slack-context.js'
 import { safeFileName } from './files.js'
@@ -116,6 +116,9 @@ function visibleUnder(real: string, roots: string[]): boolean {
   )
 }
 
+const BOT_FILE = "it belongs to a bot's home folder (its memory and settings), which is never uploaded"
+const UNSURE_LINK = 'it is a hard link, and the bot home folders could not be searched for its other name'
+
 const CHANGED = 'The file changed while it was being read; try again'
 
 /** Resolves a local file to upload: follows symlinks, must be a regular file inside an attach root, not a secret or part of a bot's home. Errors name the file only: they may end up in Slack. */
@@ -130,9 +133,8 @@ export async function checkAttachPath(path: string, limits: FileLimits): Promise
   const info = await stat(real, { bigint: true }).catch(() => {
     throw new Error(CHANGED)
   })
-  const botHome = await botHomeReason(real, info, limits.botRoots)
-  if (botHome) {
-    throw new Error(`Refusing ${name}: ${botHome}`)
+  if (await isBotFile(real, info, limits.botRoots)) {
+    throw new Error(`Refusing ${name}: ${BOT_FILE}`)
   }
   const roots = await realRoots([...limits.attachRoots, limits.downloadDir])
   if (!roots.some((root) => isInside(real, root))) {
@@ -144,12 +146,13 @@ export async function checkAttachPath(path: string, limits: FileLimits): Promise
   }
   // Before the file is opened: closing the database here would drop SQLite's locks on it.
   const own = await protectedFiles(limits)
-  const reason =
-    sensitiveReason(real, own.paths, await homes()) ??
-    (own.ids.has(fileId(info)) ? OWN_FILE : null) ??
-    (await hardLinkReason(info, limits.botRoots))
+  const reason = sensitiveReason(real, own.paths, await homes()) ?? (own.ids.has(fileId(info)) ? OWN_FILE : null)
   if (reason) {
     throw new Error(`Refusing ${name}: ${reason}`)
+  }
+  const linked = await isLinkedToBotFile(info, limits.botRoots)
+  if (linked !== false) {
+    throw new Error(`Refusing ${name}: ${linked ? BOT_FILE : `${UNSURE_LINK}; upload a copy`}`)
   }
   if (!info.isFile()) {
     throw new Error(`Not a regular file: ${name}`)
@@ -163,9 +166,14 @@ export async function checkAttachPath(path: string, limits: FileLimits): Promise
   return { path: real, size: Number(info.size), id: fileId(info) }
 }
 
+const refuseBotHome = (path: string) =>
+  new Error(
+    `Refusing to write ${basename(path)}: downloads are never saved in a bot's home folder. Use an out_path in another download folder, or set SLACK_DOWNLOAD_DIR or SLACK_DOWNLOAD_ROOTS to a folder outside it`
+  )
+
 /**
  * Where a download goes. Relative paths resolve under downloadDir; the real parent (symlinks followed)
- * must be inside a download root; an existing file is replaced only with overwrite, never through a symlink.
+ * must be inside a download root and outside every bot's home, where not even a folder is made; an existing file is replaced only with overwrite, never through a symlink.
  */
 export async function resolveDownloadPath(
   outPath: string | undefined,
@@ -173,51 +181,62 @@ export async function resolveDownloadPath(
   limits: FileLimits,
   overwrite: boolean
 ): Promise<string> {
-  await mkdir(limits.downloadDir, { recursive: true, mode: 0o700 })
-  const roots = await realRoots([limits.downloadDir, ...limits.downloadRoots])
   const safeName = safeFileName(fileName, 'file')
-  let target: string
   const wanted = outPath?.trim()
-  if (!wanted) {
-    target = join(limits.downloadDir, safeName)
-  } else {
-    const abs = isAbsolute(wanted) ? resolve(wanted) : resolve(limits.downloadDir, wanted)
-    const existing = await stat(abs).catch(() => null)
-    target = wanted.endsWith('/') || wanted.endsWith(sep) || existing?.isDirectory() ? join(abs, safeName) : abs
+  const abs = !wanted ? resolve(limits.downloadDir) : isAbsolute(wanted) ? resolve(wanted) : resolve(limits.downloadDir, wanted)
+  const isFolder = async () => !wanted || wanted.endsWith('/') || wanted.endsWith(sep) || Boolean((await stat(abs).catch(() => null))?.isDirectory())
+  let target = (await isFolder()) ? join(abs, safeName) : abs
+  // Everything about bots' homes is settled before a folder is made. abs may still turn out to be a folder, so ask for a file in it.
+  if (await isInBotHome(join(abs, safeName), limits.botRoots)) {
+    throw refuseBotHome(target)
   }
+  const old = overwrite ? await lstat(target, { bigint: true }).catch(() => null) : null
+  const linked = old?.isFile() ? await isLinkedToBotFile(old, limits.botRoots) : false
+  if (linked !== false) {
+    throw linked ? refuseBotHome(target) : new Error(`Refusing to write ${basename(target)}: ${UNSURE_LINK}; use another out_path`)
+  }
+  const usable: string[] = []
+  for (const root of [limits.downloadDir, ...limits.downloadRoots]) {
+    if (!(await isInBotHome(root, limits.botRoots))) {
+      usable.push(root)
+    }
+  }
+  if (usable.includes(limits.downloadDir)) {
+    await mkdir(limits.downloadDir, { recursive: true, mode: 0o700 })
+    // abs may be one of the folders just made.
+    target = (await isFolder()) ? join(abs, safeName) : abs
+  }
+  const roots = await realRoots(usable)
   const parent = dirname(target)
   const { real, rest } = await deepestExisting(parent)
   if (!roots.some((root) => isInside(real, root))) {
-    throw new Error(`Refusing to write ${target}: downloads may only go under ${[limits.downloadDir, ...limits.downloadRoots].join(', ')} (set SLACK_DOWNLOAD_ROOTS to change)`)
+    throw new Error(`Refusing to write ${target}: downloads may only go under ${usable.join(', ') || "a download folder outside the bots' homes"} (set SLACK_DOWNLOAD_ROOTS to change)`)
   }
-  if (!visibleUnder(join(real, ...rest, basename(target)), roots)) {
-    throw new Error(`Refusing to write ${target}: hidden files and folders (names starting with ".") are not download targets`)
+  const wantedPath = join(real, ...rest, basename(target))
+  if (!visibleUnder(wantedPath, roots)) {
+    throw new Error(`Refusing to write ${wantedPath}: hidden files and folders (names starting with ".") are not download targets`)
+  }
+  const present = await lstat(wantedPath, { bigint: true }).catch(() => null)
+  if (present?.isSymbolicLink()) {
+    throw new Error(`Refusing to write ${wantedPath}: it is a symbolic link`)
+  }
+  if (present && !present.isFile()) {
+    throw new Error(`Refusing to write ${wantedPath}: it exists and is not a regular file`)
+  }
+  if (present && !overwrite) {
+    throw new Error(`${wantedPath} already exists; pass overwrite: true or another out_path`)
+  }
+  const own = await protectedFiles(limits)
+  const reason = sensitiveReason(wantedPath, own.paths, await homes()) ?? (present && own.ids.has(fileId(present)) ? OWN_FILE : null)
+  if (reason) {
+    throw new Error(`Refusing to write ${wantedPath}: ${reason}`)
   }
   await mkdir(parent, { recursive: true, mode: 0o700 })
   const realParent = await realpath(parent)
   if (!roots.some((root) => isInside(realParent, root))) {
     throw new Error(`Refusing to write ${target}: its folder resolves outside the download roots`)
   }
-  const finalPath = join(realParent, basename(target))
-  const present = await lstat(finalPath, { bigint: true }).catch(() => null)
-  if (present?.isSymbolicLink()) {
-    throw new Error(`Refusing to write ${finalPath}: it is a symbolic link`)
-  }
-  if (present && !present.isFile()) {
-    throw new Error(`Refusing to write ${finalPath}: it exists and is not a regular file`)
-  }
-  if (present && !overwrite) {
-    throw new Error(`${finalPath} already exists; pass overwrite: true or another out_path`)
-  }
-  if (!visibleUnder(finalPath, roots)) {
-    throw new Error(`Refusing to write ${finalPath}: hidden files and folders (names starting with ".") are not download targets`)
-  }
-  const own = await protectedFiles(limits)
-  const reason = sensitiveReason(finalPath, own.paths, await homes()) ?? (present && own.ids.has(fileId(present)) ? OWN_FILE : null)
-  if (reason) {
-    throw new Error(`Refusing to write ${finalPath}: ${reason}`)
-  }
-  return finalPath
+  return join(realParent, basename(target))
 }
 
 /** Reads the checked file through one handle. What counts is the file that is open now, not what the name led to before. */
@@ -245,28 +264,59 @@ export async function readAttachment(file: { path: string; size: number; id: str
   }
 }
 
-/** Creates the file exclusively, or replaces it by renaming a fresh temp file over it (never follows a symlink). */
-export async function writeDownload(path: string, data: Uint8Array, overwrite: boolean): Promise<void> {
-  if (!overwrite) {
-    const handle = await open(path, 'wx', 0o600)
-    try {
-      await handle.writeFile(data)
-    } finally {
-      await handle.close()
+/**
+ * Creates the file exclusively, or replaces it by renaming a fresh temp file over it (never follows a symlink).
+ * The path comes from resolveDownloadPath; its folder is looked at again before anything is made, written or renamed.
+ */
+export async function writeDownload(path: string, data: Uint8Array, overwrite: boolean, limits: FileLimits): Promise<void> {
+  const folder = dirname(path)
+  const checkFolder = async () => {
+    if (await isInBotHome(path, limits.botRoots)) {
+      throw refuseBotHome(path)
     }
-    return
+    if ((await realpath(folder).catch(() => null)) !== folder) {
+      throw new Error(`The folder of ${basename(path)} changed during the download; try again`)
+    }
   }
-  const temp = join(dirname(path), `.${basename(path)}.${randomBytes(6).toString('hex')}.part`)
-  const handle = await open(temp, 'wx', 0o600)
+  await checkFolder()
+  const made = overwrite ? join(folder, `.${basename(path)}.${randomBytes(6).toString('hex')}.part`) : path
+  const handle = await open(made, 'wx', 0o600)
+  const id = fileId(await handle.stat({ bigint: true }))
+  const isOurs = async (name: string) => {
+    const info = await lstat(name, { bigint: true }).catch(() => null)
+    return info !== null && fileId(info) === id
+  }
+  const check = async () => {
+    await checkFolder()
+    if (!(await isOurs(made))) {
+      throw new Error(`The folder of ${basename(path)} changed during the download; try again`)
+    }
+  }
+  /** By identity: the name may lead to someone else's file by now, and ours may have moved along with its folder. */
+  const discard = async (moved: string | null) => {
+    for (const name of [made, moved]) {
+      if (name !== null && (await isOurs(name))) {
+        await rm(name, { force: true })
+      }
+    }
+  }
   try {
+    await check()
     await handle.writeFile(data)
+    await check()
+  } catch (error) {
+    // Only Linux tells where an open file is now.
+    await discard(await readlink(`/proc/self/fd/${handle.fd}`).catch(() => null))
+    throw error
   } finally {
     await handle.close()
   }
-  try {
-    await rename(temp, path)
-  } catch (error) {
-    await rm(temp, { force: true })
-    throw error
+  if (overwrite) {
+    try {
+      await rename(made, path)
+    } catch (error) {
+      await discard(null)
+      throw error
+    }
   }
 }

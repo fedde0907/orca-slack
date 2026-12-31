@@ -1,6 +1,6 @@
 import type { BigIntStats } from 'node:fs'
-import { lstat, readdir, realpath, stat } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { lstat, readdir, readlink, realpath, stat } from 'node:fs/promises'
+import { basename, dirname, join, resolve } from 'node:path'
 
 /** The file or folder itself, whatever name, spelling or link leads to it. */
 export const fileId = (info: { dev: bigint; ino: bigint }) => `${info.dev}:${info.ino}`
@@ -8,24 +8,51 @@ export const fileId = (info: { dev: bigint; ino: bigint }) => `${info.dev}:${inf
 /** What Orca keeps in a bot's home. One of these may be a link to somewhere else. */
 const HOME_ENTRIES = ['bot.json', 'SOUL.md', 'MEMORY.md', 'memory', 'AGENTS.md', 'CLAUDE.md']
 
-/** Past this many files, looking for a hard link takes too long and the upload is refused instead. */
+/** Past this many files, looking for a hard link takes too long and the file is refused instead. */
 const MAX_SCANNED = 100_000
-
-const IN_BOT_HOME = "it belongs to a bot's home folder (its memory and settings), which is never uploaded"
-const UNSURE = "it is a hard link, and the bot home folders could not be searched for its other name; upload a copy"
 
 const look = (path: string) => stat(path, { bigint: true }).catch(() => null)
 
-/** `homes` also has a memory folder that is linked from a home. */
-type Known = { ids: Set<string>; homes: string[] }
+/** The part of a path that exists, links followed, and the names below it that do not exist yet. */
+type Place = { real: string; missing: string[] }
+
+/** Follows links that lead to nothing yet too, since something may be made there. */
+async function placeOf(path: string): Promise<Place> {
+  const missing: string[] = []
+  let current = resolve(path)
+  for (let hops = 0; ; ) {
+    const real = await realpath(current).catch(() => null)
+    if (real !== null || dirname(current) === current) {
+      return { real: real ?? current, missing }
+    }
+    const target = hops < 40 ? await readlink(current).catch(() => null) : null
+    if (target !== null) {
+      hops++
+      // The folder of a link counts from where that folder really is.
+      current = resolve(await realpath(dirname(current)).catch(() => dirname(current)), target)
+    } else {
+      missing.unshift(basename(current))
+      current = dirname(current)
+    }
+  }
+}
+
+/** `homes` also has a memory folder that is linked from a home; `unmade` what belongs to one but is not there yet. */
+type Known = { ids: Set<string>; homes: string[]; unmade: { id: string; missing: string[] }[] }
 
 /** Every bot's home below the folders Orca keeps them in, not only the one of the bot that is asking. */
 async function knownHomes(botRoots: string[]): Promise<Known> {
-  const known: Known = { ids: new Set(), homes: [] }
+  const known: Known = { ids: new Set(), homes: [], unmade: [] }
   const add = async (path: string) => {
     const info = await look(path)
     if (info) {
       known.ids.add(fileId(info))
+    } else {
+      const { real, missing } = await placeOf(path)
+      const parent = await look(real)
+      if (parent && missing.length > 0) {
+        known.unmade.push({ id: fileId(parent), missing })
+      }
     }
     return info
   }
@@ -91,23 +118,24 @@ async function hasNameIn(homes: string[], id: string): Promise<boolean | null> {
   return false
 }
 
-/** Why a file (real path) may not be uploaded when it is in a bot's home, or null. */
-export async function botHomeReason(real: string, info: BigIntStats, botRoots: string[]): Promise<string | null> {
+/** True when an existing file (real path) is in a bot's home, or is one of its files kept elsewhere. */
+export async function isBotFile(real: string, info: BigIntStats, botRoots: string[]): Promise<boolean> {
   const known = await knownHomes(botRoots)
-  return known.ids.has(fileId(info)) || (await folderInHome(dirname(real), known)) ? IN_BOT_HOME : null
+  return known.ids.has(fileId(info)) || (await folderInHome(dirname(real), known))
 }
 
-/** The same for a file elsewhere that is a hard link to one in a home. Slow with large homes, so check this last. */
-export async function hardLinkReason(info: BigIntStats, botRoots: string[]): Promise<string | null> {
-  if (info.nlink <= 1n) {
-    return null
+/** True when a file elsewhere is a hard link to one in a home, null when that cannot be told. Slow with large homes, so check this last. */
+export async function isLinkedToBotFile(info: BigIntStats, botRoots: string[]): Promise<boolean | null> {
+  return info.nlink > 1n ? hasNameIn((await knownHomes(botRoots)).homes, fileId(info)) : false
+}
+
+/** True when the file or folder, links followed, is a bot's home or in one. It need not exist yet. */
+export async function isInBotHome(path: string, botRoots: string[]): Promise<boolean> {
+  const [{ real, missing }, known] = await Promise.all([placeOf(path), knownHomes(botRoots)])
+  if (await folderInHome(real, known)) {
+    return true
   }
-  const found = await hasNameIn((await knownHomes(botRoots)).homes, fileId(info))
-  return found === null ? UNSURE : found ? IN_BOT_HOME : null
-}
-
-/** True when the folder, links followed, is a bot's home or inside one. */
-export async function isInBotHome(folder: string, botRoots: string[]): Promise<boolean> {
-  const real = await realpath(folder).catch(() => null)
-  return real !== null && folderInHome(real, await knownHomes(botRoots))
+  const info = await look(real)
+  const same = (a: string, b: string | undefined) => a.toLowerCase() === b?.toLowerCase()
+  return known.unmade.some((place) => info !== null && place.id === fileId(info) && place.missing.every((name, i) => same(name, missing[i])))
 }

@@ -21,6 +21,8 @@ export type Config = {
   orcaFrom: string
   dbPath: string
   downloadDir: string
+  /** Folders that hold bot homes; no attachment is saved in them. */
+  botRoots: string[]
   language: Language
   thinkingStatus: string
   maxDownloadBytes: number
@@ -208,7 +210,7 @@ export function uploadPlaces(limits: FileLimits): { save: string; from: string }
 }
 
 /** The folders Orca keeps bot homes in: the usual one, and the one of an Orca with its own data folder. */
-function botRoots(env: NodeJS.ProcessEnv): string[] {
+export function botRoots(env: NodeJS.ProcessEnv = process.env): string[] {
   const dataDir = env.ORCA_USER_DATA_PATH?.trim()
   return [join(homedir(), '.orca', 'bots'), ...(dataDir ? [join(expandPath(dataDir), 'bots')] : [])]
 }
@@ -309,6 +311,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     orcaFrom: loadOrcaFrom(env),
     dbPath: defaultDbPath(env),
     downloadDir: attachmentsDir(env),
+    botRoots: botRoots(env),
     language,
     thinkingStatus: env.THINKING_STATUS?.trim() || MESSAGES[language].thinking,
     maxDownloadBytes: parseBytes(env.SLACK_DOWNLOAD_MAX_BYTES, DEFAULT_MAX_DOWNLOAD_BYTES, 'SLACK_DOWNLOAD_MAX_BYTES'),
