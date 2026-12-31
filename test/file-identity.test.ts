@@ -17,7 +17,7 @@ function setup() {
   mkdirSync(work, { recursive: true })
   mkdirSync(state)
   const env = { SLACK_BOT_TOKEN: 'a', CONNECTOR_DB_PATH: join(state, 'custom.db'), SLACK_ATTACH_ROOTS: work, SLACK_DOWNLOAD_ROOTS: work }
-  const files = { ...loadMcpConfig(env, join(state, 'custom.env')).files, downloadDir: base.downloadDir }
+  const files = { ...loadMcpConfig(env, join(state, 'custom.env')).files, downloadDir: base.downloadDir, botRoots: [] }
   let whileDownloading = () => {}
   const fetch: Fetch = async () => {
     whileDownloading()
@@ -42,11 +42,13 @@ const OWN_FILES = ['custom.env', 'custom.db', 'custom.db-wal', 'custom.db-shm', 
 
 describe("the connector's own files under another name", () => {
   it('are neither uploaded nor replaced through a hard link', async () => {
-    const { work, state, upload, overwrite, call } = setup()
+    const { work, state, files, upload, overwrite, call } = setup()
     for (const [i, name] of OWN_FILES.entries()) {
       writeFileSync(join(state, name), 'private')
       linkSync(join(state, name), join(work, `notes-${i}.txt`))
       await expect(upload(`notes-${i}.txt`), name).rejects.toThrow(OWN)
+      // Before it is opened: closing the database would drop SQLite's locks on it.
+      await expect(checkAttachPath(join(work, `notes-${i}.txt`), files), name).rejects.toThrow(OWN)
       await expect(overwrite(`notes-${i}.txt`), name).rejects.toThrow(OWN)
       expect(readFileSync(join(work, `notes-${i}.txt`), 'utf8')).toBe('private')
     }

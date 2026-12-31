@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { delimiter, join, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { isAllowedSender } from '../src/allow.js'
 import { buildBody } from '../src/body.js'
@@ -102,14 +102,14 @@ describe('who and what gets in', () => {
 })
 
 describe('what may be uploaded by default', () => {
-  it('offers the start folder and the attachments, never the home folder or above', () => {
-    const dir = temp()
-    const env = { DOWNLOAD_DIR: '/data/in' }
-    expect(loadFileLimits(env, [], dir).attachRoots).toEqual([dir, '/data/in'])
-    for (const start of [homedir(), '/']) {
-      expect(loadFileLimits(env, [], start).attachRoots).toEqual(['/data/in'])
+  it('is the exports and attachment folders; SLACK_ATTACH_ROOTS replaces the exports folder', () => {
+    const roots = (listed?: string) => loadFileLimits({ DOWNLOAD_DIR: '/data/in', SLACK_ATTACH_ROOTS: listed }, []).attachRoots
+    const exports = join(homedir(), '.orca-slack', 'exports')
+    for (const unset of [undefined, '', '  ', delimiter, ` ${delimiter} ${delimiter}`]) {
+      expect(roots(unset)).toEqual([exports, resolve('/data/in')])
     }
-    expect(loadFileLimits({ ...env, SLACK_ATTACH_ROOTS: '~/share:/srv' }, [], dir).attachRoots).toEqual([join(homedir(), 'share'), '/srv', '/data/in'])
+    expect(roots(['~/share', '/srv'].join(delimiter))).toEqual([join(homedir(), 'share'), resolve('/srv'), resolve('/data/in')])
+    expect(roots(['~/.orca-slack/exports', '/srv'].join(delimiter))).toEqual([exports, resolve('/srv'), resolve('/data/in')])
     expect(expandPath('~/x')).toBe(join(homedir(), 'x'))
   })
 })

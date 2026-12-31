@@ -41,6 +41,7 @@ export function tempLimits(overrides: Partial<FileLimits> = {}): FileLimits {
     downloadDir: join(base, 'downloads'),
     downloadRoots: [],
     attachRoots: [join(base, 'work')],
+    botRoots: [],
     protectedFiles: [],
     maxDownloadBytes: 1024,
     maxAttachBytes: 1024,
